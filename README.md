@@ -350,6 +350,12 @@ $ grep -E "^LICENSE:" tmp/deploy/licenses/<image>-<machine>-*/license.manifest |
 `do_rootfs` fails on any incompatible package that reaches the image, so a
 successful build is itself the check for image contents.
 
+Grepping for `GPL-3.0` rather than the exact identifiers will match
+`GPL-3.0-with-GCC-exception`, which is the licence of `libgcc` and `libstdc++`
+and is deliberately not excluded — the GCC Runtime Library Exception is what
+allows them to be linked into anything, and no gcc-built system can do without
+them. The wildcards do not cover it.
+
 The failure names the package but not the path it came in on. The package
 manager's own resolution is in the image's `log.do_rootfs`, under
 `tmp/work/<machine>/<image>/`, and `oe-pkgdata-util` answers the rest:
@@ -361,10 +367,9 @@ $ oe-pkgdata-util read-value RDEPENDS bash  # what it drags in
 
 ## Limitations
 
-* Verified with `core-image-minimal` and `core-image-base` on `qemux86-64`:
-  built on kirkstone, dependency-resolved (`bitbake -k -n`) on scarthgap.
-  Multilib is verified by `lib32-opkg-utils` on kirkstone, not by a whole
-  multilib image.
+* Verified by building `core-image-minimal` and `core-image-base` on
+  `qemux86-64`, on both kirkstone and scarthgap. Multilib is verified by
+  `lib32-opkg-utils` on kirkstone, not by a whole multilib image.
 * `core-image-full-cmdline` and `core-image-sato` install the GPLv3 command line
   tools (coreutils, sed, grep, gawk, findutils, tar, gzip, bash) directly. They
   cannot be fixed from a layer; the image definition has to change or busybox
