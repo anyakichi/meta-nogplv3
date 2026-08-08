@@ -59,6 +59,24 @@ def nogplv3_dropped_packages(d):
 def nogplv3_drops_bash_scripts(d):
     return d.getVar('BPN') in (d.getVar('NOGPLV3_DROP_BASH_SCRIPTS') or '').split()
 
+# A recipe that builds its packages with do_split_packages -- alsa-utils from
+# wrynose on -- declares their RDEPENDS in the recipe but has none of them in
+# PACKAGES at parse time.  Take the package names from the dependency variables
+# themselves, or the tools stay in the packages the split does create.
+def nogplv3_declared_packages(d):
+    prefix = (d.getVar('MLPREFIX') or '') + (d.getVar('BPN') or '')
+    names = set()
+    for key in d.keys():
+        for var in ('RDEPENDS:', 'RRECOMMENDS:'):
+            if not key.startswith(var):
+                continue
+            pkg = key[len(var):]
+            # ":" here is an override on the package's own variable, and a
+            # ":remove" on the base name covers it.
+            if pkg.startswith(prefix) and ':' not in pkg:
+                names.add(pkg)
+    return names
+
 # multilib.bbclass rewrites a recipe's runtime dependencies with MLPREFIX, so
 # lib32-opkg-utils depends on lib32-bash, not on bash.  The bare names are kept
 # as well for the dependencies the class extender leaves alone.
@@ -199,7 +217,7 @@ python () {
     # packages, so every package loses the tools -- consistent, since the files
     # that needed them are gone.
     if bash_scripts:
-        for pkg in packages:
+        for pkg in set(packages) | nogplv3_declared_packages(d):
             removals.setdefault(pkg, set()).update(tools)
 
     # A dropped package ships nothing and so is not emitted at all.  Anything

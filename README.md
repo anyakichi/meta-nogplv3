@@ -1,7 +1,7 @@
 # meta-nogplv3
 
-Builds poky with the GPLv3 licence family excluded. Supports kirkstone and
-scarthgap from the same branch.
+Builds poky with the GPLv3 licence family excluded. Supports kirkstone,
+scarthgap and wrynose from the same branch.
 
 Setting `INCOMPATIBLE_LICENSE` alone does not give you a working build. This
 layer sets the policy and carries the metadata changes that keep oe-core and
@@ -34,14 +34,34 @@ the layer providing that recipe is absent.
 
 ### Supported releases
 
-`LAYERSERIES_COMPAT_nogplv3` is `kirkstone scarthgap`. One branch covers both:
-the tables are keyed by recipe name, and a recipe or package a release does not
-have costs nothing.
+`LAYERSERIES_COMPAT_nogplv3` is `kirkstone scarthgap wrynose`. One branch covers
+all three: the tables are keyed by recipe name, and a recipe or package a
+release does not have costs nothing.
 
-The two places where a package exists under one release only are marked in
-`conf/layer.conf` with `bb.utils.contains('LAYERSERIES_CORENAMES', ...)`.
-`LAYERSERIES_CORENAMES` is oe-core's own release name, so it says which release
-this is without asking the distro.
+Where a package or a `PACKAGECONFIG` option exists under some releases and not
+others, the entry is marked in `conf/layer.conf` with
+`bb.utils.contains('LAYERSERIES_CORENAMES', ...)`. `LAYERSERIES_CORENAMES` is
+oe-core's own release name, so it says which release this is without asking the
+distro.
+
+wrynose uses the `bitbake-setup` layout — `openembedded-core` and `meta-yocto`
+rather than `poky`, and configuration fragments rather than `local.conf`. None
+of that changes how the layer is added or what it does.
+
+### oe-core's own no-gplv3.inc
+
+From scarthgap on, oe-core ships
+`meta/conf/distro/include/no-gplv3.inc`. It is not required by any distro; you
+`require` it yourself. It documents a minimal set of settings for the same goal
+and overlaps with this layer in a few places — `packagegroup-base-vfat` losing
+`dosfstools`, `bluez5` losing `readline`, `tar` leaving
+`MACHINE_ESSENTIAL_EXTRA_RDEPENDS`.
+
+It is deliberately narrow: "The intent is to allow some images/configurations to
+build, not everything." It works by `:pn-` overrides on named recipes in a conf
+file. This layer covers more recipes, keys its tables by recipe name so they
+reach any layer, and does not need to be `require`d into a distro. Using both is
+redundant rather than harmful.
 
 ### Configuration
 
@@ -95,9 +115,13 @@ skipped. The check that matters still runs: `license_image.bbclass` reads
 `bb.fatal` on any package in the image whose licence is excluded.
 
 ```
-ERROR: Package bash cannot be installed into the image because it has
-incompatible license(s): GPL-3.0-or-later
+ERROR: core-image-base-1.0-r0 do_rootfs: Some packages cannot be installed
+into the image because they have incompatible licenses:
+	tar (GPL-3.0-only)
 ```
+
+(kirkstone and scarthgap report the first offending package and stop; wrynose
+collects them all first.)
 
 ## The problem this layer solves
 
@@ -132,6 +156,15 @@ you ask for `ptest-pkgs`, and asking for that is asking for those tools.
 
 Everything below is conditional on `NOGPLV3` and applies to the target build
 only.
+
+### GNU tar leaves the essential packages
+
+From wrynose on, `conf/machine/include/qemu.inc` adds `tar` to
+`MACHINE_ESSENTIAL_EXTRA_RDEPENDS` — "Use gnu tar so we can handle sparse files
+in testimage debug archives" — which puts GPL-3.0-only tar in every image built
+for a qemu machine, `core-image-minimal` included. The layer removes it; busybox
+provides `tar` and stays. This is a no-op on releases whose `qemu.inc` does not
+add it.
 
 ### Auxiliary packages are dropped
 
@@ -214,6 +247,7 @@ by shebang rather than by path, and the tools come out of `RDEPENDS`.
 | `opkg-utils` | `opkg-build`, `opkg-feed` — host-side tools, used through `opkg-utils-native` | `update-alternatives` (`#!/bin/sh`), the Python tools |
 | `sg3-utils` | `rescan-scsi-bus.sh`, the `scsi_*` helpers | the `sg_*` binaries |
 | `rpm` | the rpmbuild helpers (`find-debuginfo.sh`, `find-lang.sh`, `brp-*`, `check-*`) | `rpm`, `rpmbuild`, `librpm`, `librpmbuild`, `python3-rpm` |
+| `alsa-utils` | `alsaconf`, `alsa-info.sh`, `alsabat-test.sh` (wrynose) | `alsamixer`, `amixer`, `aplay` and the other binaries |
 | `cockpit` | `cockpit-desktop`, the certificate helper | the web service, the bridge, the UI packages |
 | `lvm2` | `lvmconf`, `lvmdump`, `fsadm`, `blkdeactivate` | `lvm`, `dmsetup`, `libdevmapper`, the udev rules |
 | `wireguard-tools` | `wg-quick` and its bash completion | `wg` |
@@ -223,6 +257,15 @@ because the scripts moved between releases: kirkstone keeps them in
 `lvm2-scripts` and `wireguard-tools-wg-quick`, scarthgap puts some of them in
 the main package. Going by shebang rather than by package name covers both
 without a release-conditional entry.
+
+`alsa-utils` is here for wrynose only, and for a different reason: wrynose
+builds most of its packages with `do_split_packages`, so there is no
+`FILES:<package>` at parse time for `NOGPLV3_DROP_PACKAGES` to delete from.
+Removing the scripts by shebang means the split never creates their packages,
+and the empty `alsa-utils` metapackage that requires all of them is assembled
+from the packages that were created. Those packages' `RDEPENDS` are declared in
+the recipe even though the packages do not exist yet, so the class takes the
+names from the dependency variables as well as from `PACKAGES`.
 
 ### `PACKAGECONFIG` options are dropped or swapped
 
@@ -270,6 +313,7 @@ The features given up to keep the recipes installable.
 
 | Area | Effect |
 | --- | --- |
+| tar | GNU `tar` is not installed; busybox `tar` is. It has no `--sparse`, no `--xattrs` and no `--acls` |
 | FAT | `mkfs.vfat` and `mkdosfs` come from busybox; **`fsck.vfat` has no replacement** — busybox has no FAT checker, and its generic `fsck` wrapper needs an `fsck.vfat` to exec |
 | Bluetooth | No `bluetoothctl`; the daemon, profiles and D-Bus API are unaffected |
 | Networking | No `connmanctl`, no `iwctl`; `nmcli` is kept via libedit |
@@ -368,8 +412,11 @@ $ oe-pkgdata-util read-value RDEPENDS bash  # what it drags in
 ## Limitations
 
 * Verified by building `core-image-minimal` and `core-image-base` on
-  `qemux86-64`, on both kirkstone and scarthgap. Multilib is verified by
+  `qemux86-64`, on kirkstone, scarthgap and wrynose. Multilib is verified by
   `lib32-opkg-utils` on kirkstone, not by a whole multilib image.
+* meta-openembedded is covered on kirkstone and scarthgap. The wrynose tree it
+  was tested in has oe-core only, so the meta-oe entries are unexercised there;
+  they are inert when the recipe is absent.
 * `core-image-full-cmdline` and `core-image-sato` install the GPLv3 command line
   tools (coreutils, sed, grep, gawk, findutils, tar, gzip, bash) directly. They
   cannot be fixed from a layer; the image definition has to change or busybox
