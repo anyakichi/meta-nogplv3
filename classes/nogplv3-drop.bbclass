@@ -1,8 +1,8 @@
 # Removes the GPLv3 dependencies of recipes that are otherwise fine: a bundled
 # shell script, a test suite or a default-on PACKAGECONFIG option reaching for a
-# GNU tool that is GPLv3 in kirkstone.  An unresolvable dependency is fatal for
-# the whole recipe, so this is what keeps the recipe -- and everything above it
-# -- in the build.
+# GNU tool that is GPLv3 in the releases this layer supports.  An unresolvable
+# dependency is fatal for the whole recipe, so this is what keeps the recipe --
+# and everything above it -- in the build.
 #
 # Inherited globally from conf/layer.conf and driven by the tables there, which
 # are keyed by recipe name so that one table covers recipes from any layer.  A
@@ -20,10 +20,12 @@
 # own FILES rather than from a list copied out of it means an upstream update
 # that renames or moves them is followed automatically.
 #
-# Emptied of its files, the package is no longer emitted.
+# Emptied of its files, the package is no longer emitted, so the recipe's other
+# packages give up their dependencies on it as well.
 
 # The GPLv3 tools a bundled script typically reaches for.  Only used to filter
-# RDEPENDS -- the files go by FILES, so this list does not have to be complete.
+# RDEPENDS and RRECOMMENDS -- the files go by FILES, so this list does not have
+# to be complete.
 NOGPLV3_TOOLS ?= "bash gawk coreutils sed grep findutils which make diffutils \
                   tar gzip cpio bc patch m4 time rsync mtools dosfstools gnupg \
                   parted wget screen msmtp mc texinfo groff gdb binutils \
@@ -161,6 +163,10 @@ python () {
 
     tools = d.getVar('NOGPLV3_TOOLS')
     dropped = nogplv3_dropped_packages(d)
+    bash_scripts = nogplv3_drops_bash_scripts(d)
+
+    if not dropped and not bash_scripts:
+        return
 
     # An entry whose package upstream has renamed or removed would delete
     # nothing and the dependency it exists to remove would come back, so say so
@@ -172,19 +178,31 @@ python () {
                     "package was probably renamed upstream"
                     % (d.getVar('PN'), pkg))
 
-    pkgs = list(dropped)
+    packages = (d.getVar('PACKAGES') or '').split()
+    removals = {}
+
+    for pkg in dropped:
+        removals.setdefault(pkg, set()).update(tools.split())
 
     # For a recipe in NOGPLV3_DROP_BASH_SCRIPTS the scripts can be in any of its
     # packages, so every package loses the tools -- consistent, since the files
     # that needed them are gone.
-    if nogplv3_drops_bash_scripts(d):
-        pkgs += (d.getVar('PACKAGES') or '').split()
+    if bash_scripts:
+        for pkg in packages:
+            removals.setdefault(pkg, set()).update(tools.split())
 
-    if not pkgs:
-        return
+    # A dropped package ships nothing and so is not emitted at all.  Anything
+    # else in the recipe that depends on it -- lmsensors on lmsensors-fancontrol,
+    # alsa-utils on alsa-utils-scripts -- would be asking for a package that
+    # does not exist and would fail at do_rootfs, so drop those references too.
+    if dropped:
+        for pkg in packages:
+            removals.setdefault(pkg, set()).update(dropped)
 
-    for pkg in pkgs:
-        d.setVar('RDEPENDS:%s:remove' % pkg, tools)
+    for pkg, names in removals.items():
+        names = ' '.join(sorted(names))
+        d.setVar('RDEPENDS:%s:remove' % pkg, names)
+        d.setVar('RRECOMMENDS:%s:remove' % pkg, names)
 
     d.appendVarFlag('do_install', 'postfuncs', ' nogplv3_do_drop')
 }

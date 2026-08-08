@@ -1,9 +1,9 @@
-# python3 defaults to PACKAGECONFIG "readline gdbm", and both of those are
-# GPLv3 in kirkstone: gdbm 1.23 is GPL-3.0-only and readline 8.1.2 is
-# GPL-3.0-or-later.  These are build-time DEPENDS, so python3 does not merely
-# lose a module -- the recipe itself becomes unbuildable, and with it every
-# recipe that runtime-depends on a python3-* package.  opkg-utils is one, which
-# is how this reaches packagegroup-core-boot and therefore every image.
+# python3's default PACKAGECONFIG has gdbm (GPL-3.0-only) in it, and readline
+# (GPL-3.0-or-later) up to kirkstone.  These are build-time DEPENDS, so python3
+# does not merely lose a module -- the recipe itself becomes unbuildable, and
+# with it every recipe that runtime-depends on a python3-* package.  opkg-utils
+# is one, which is how this reaches packagegroup-core-boot and therefore every
+# image.
 #
 # Drop gdbm: the dbm/gdbm modules are then simply not built (the recipe already
 # handles that, see the _gdbm/_dbm entry in its module list), and nothing in
@@ -12,7 +12,8 @@
 # Swap readline for editline: PACKAGECONFIG[editline] builds the same
 # interactive-prompt support against libedit, which is BSD-3-Clause.  The two
 # are declared as conflicting, so the swap has to be a single operation, which
-# is why the append is conditional too.
+# is why the append is conditional too.  From scarthgap on, editline is already
+# the default and the append is a no-op.
 NOGPLV3_PYTHON3_PACKAGECONFIG = "${@oe.utils.conditional('NOGPLV3', 'yes', 'editline', '', d)}"
 
 PACKAGECONFIG:append:class-target = " ${NOGPLV3_PYTHON3_PACKAGECONFIG}"

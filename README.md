@@ -1,6 +1,7 @@
 # meta-nogplv3
 
-Builds poky kirkstone with the GPLv3 licence family excluded.
+Builds poky with the GPLv3 licence family excluded. Supports kirkstone and
+scarthgap from the same branch.
 
 Setting `INCOMPATIBLE_LICENSE` alone does not give you a working build. This
 layer sets the policy and carries the metadata changes that keep oe-core and
@@ -24,6 +25,17 @@ Position in `BBLAYERS` does not matter. Which bbappend wins is decided by
 The layer works with or without meta-openembedded. Entries that apply to
 recipes outside oe-core are keyed by recipe name and are simply inactive when
 the layer providing that recipe is absent.
+
+### Supported releases
+
+`LAYERSERIES_COMPAT_nogplv3` is `kirkstone scarthgap`. One branch covers both:
+the tables are keyed by recipe name, and a recipe or package a release does not
+have costs nothing.
+
+The two places where a package exists under one release only are marked in
+`conf/layer.conf` with `bb.utils.contains('LAYERSERIES_CORENAMES', ...)`.
+`LAYERSERIES_CORENAMES` is oe-core's own release name, so it says which release
+this is without asking the distro.
 
 ### Configuration
 
@@ -62,7 +74,7 @@ core-image-minimal
 The same shape accounts for most of the breakage across oe-core and
 meta-openembedded. The recipe's own licence is fine; a bundled shell script, a
 test suite or a default-on `PACKAGECONFIG` option reaches for a GNU tool that is
-GPLv3 in kirkstone.
+GPLv3.
 
 Only target recipes are affected. `base.bbclass` exempts `-native`,
 `-cross-*`, `-crosssdk-*` and `nativesdk-*`, so host tools keep their `make`,
@@ -76,7 +88,7 @@ only.
 ### ptest is removed from `DISTRO_FEATURES`
 
 poky puts `ptest` in `POKY_DEFAULT_DISTRO_FEATURES`, so every recipe with a test
-suite packages a `<recipe>-ptest`. Around 45 of those in oe-core `RDEPEND` on
+suite packages a `<recipe>-ptest`. Dozens of those in oe-core `RDEPEND` on
 the GNU tools their suites are written against — `make`, `bash`, `coreutils`,
 `sed`, `grep`, `gawk`, `findutils` — and take zlib, util-linux, openssl, expat,
 libxml2 and e2fsprogs down with them.
@@ -96,6 +108,11 @@ Both halves are required: removing the `RDEPENDS` alone leaves
 `do_package_qa`'s `file-rdeps` test to re-derive the same dependency from the
 script's shebang.
 
+Since the package is not emitted, the recipe's other packages give up their
+dependencies on it too — `lmsensors` recommends `lmsensors-fancontrol`,
+`alsa-utils` requires `alsa-utils-scripts`. Left in place those would be
+requests for a package that does not exist, and `do_rootfs` would fail on them.
+
 The file list comes from the recipe's own `FILES`, so an upstream change that
 renames or moves the files is followed automatically.
 
@@ -105,7 +122,7 @@ a table keyed by recipe name covers any layer.
 
 ### How entries are matched
 
-All three tables are keyed by `BPN` — the recipe name with `MLPREFIX` and the
+All four tables are keyed by `BPN` — the recipe name with `MLPREFIX` and the
 `-native`/`-cross`/`-crosssdk` suffixes stripped — and nothing else.
 
 * **The layer a recipe comes from is not part of the key.** That is what lets
@@ -129,6 +146,15 @@ NOGPLV3_DROP_PACKAGES entry for it has no effect -- the package was probably
 renamed upstream
 ```
 
+This is why `NOGPLV3_DROP_PACKAGES` is the one table with release-conditional
+entries: a package that exists under one supported release only would otherwise
+warn on every parse of the other. The `PACKAGECONFIG` tables have no such check,
+so an option a release does not have is simply not found.
+
+A recipe that is GPLv3 in its own right is skipped before any of this and never
+reaches the warning, so it does not belong in the tables at all — `samba` is
+`GPL-3.0-or-later`, whatever its `ctdb-tests` package depends on.
+
 A malformed entry — wrong number of colon-separated fields — is a parse error.
 
 ### Bash scripts are removed from mixed packages
@@ -143,6 +169,15 @@ by shebang rather than by path, and the tools come out of `RDEPENDS`.
 | `opkg-utils` | `opkg-build`, `opkg-feed` — host-side tools, used through `opkg-utils-native` | `update-alternatives` (`#!/bin/sh`), the Python tools |
 | `sg3-utils` | `rescan-scsi-bus.sh`, the `scsi_*` helpers | the `sg_*` binaries |
 | `rpm` | the rpmbuild helpers (`find-debuginfo.sh`, `find-lang.sh`, `brp-*`, `check-*`) | `rpm`, `rpmbuild`, `librpm`, `librpmbuild`, `python3-rpm` |
+| `cockpit` | `cockpit-desktop`, the certificate helper | the web service, the bridge, the UI packages |
+| `lvm2` | `lvmconf`, `lvmdump`, `fsadm`, `blkdeactivate` | `lvm`, `dmsetup`, `libdevmapper`, the udev rules |
+| `wireguard-tools` | `wg-quick` and its bash completion | `wg` |
+
+`lvm2` and `wireguard-tools` are here rather than in `NOGPLV3_DROP_PACKAGES`
+because the scripts moved between releases: kirkstone keeps them in
+`lvm2-scripts` and `wireguard-tools-wg-quick`, scarthgap puts some of them in
+the main package. Going by shebang rather than by package name covers both
+without a release-conditional entry.
 
 ### `PACKAGECONFIG` options are dropped or swapped
 
@@ -150,7 +185,7 @@ A default-on `PACKAGECONFIG` option whose build-time `DEPENDS` is a GPLv3 recipe
 makes the recipe unbuildable outright. `NOGPLV3_DROP_PACKAGECONFIG` lists
 `<recipe>:<option>` pairs to remove.
 
-Where upstream can build the same feature against libedit (BSD-3-Clause),
+Where the recipe can build the same feature against something that is not GPLv3,
 `NOGPLV3_SWAP_PACKAGECONFIG` lists `<recipe>:<option>:<replacement>` instead, so
 the feature survives:
 
@@ -159,8 +194,9 @@ the feature survives:
 | `bind` | `--with-readline=libedit` | line editing and history in `nsupdate`, `nslookup` |
 | `networkmanager` | `-Dreadline=libedit` | interactive `nmcli` |
 | `python3` | `--with-readline=editline` | line editing in the interactive prompt |
+| `python3-jsonschema` | `nongpl` — oe-core's own name for `format` with `python3-rfc3987` and `python3-strict-rfc3339` swapped out | `format` checking |
 
-This is per recipe and driven by what upstream's configure supports. libedit is
+This is per recipe and driven by what the recipe supports. libedit is
 not a general substitute in oe-core: it installs `editline/readline.h` rather
 than `readline/readline.h`, ships no `libreadline.so`, does not `PROVIDE`
 readline, and its readline emulation covers a subset of the API. Recipes that
@@ -196,6 +232,8 @@ The features given up to keep the recipes building.
 | WireGuard | No `wg-quick`; `wg` and the kernel module are unaffected |
 | iptables | No `iptables-apply` (interactive apply-with-rollback); `iptables-restore`, which `iptables.service` uses, is unaffected |
 | hdparm | No `wiper.sh` (SSD free-block TRIM) |
+| ALSA | From scarthgap on, no `alsaconf` / `alsa-info.sh`; `alsamixer`, `amixer`, `aplay` and the rest are unaffected |
+| Cockpit | No `cockpit-desktop`, no certificate helper; the web service and the UI are unaffected |
 | Interactive prompts | Recipes in `NOGPLV3_DROP_PACKAGECONFIG` lose line editing and history where readline was dropped |
 
 ## Adding entries
@@ -241,6 +279,14 @@ Four recipes have more than one entry and need one `:remove` each:
 `lmsensors`, `ostree`, `plymouth`, `scsirastools`. No recipe currently appears
 in more than one table.
 
+A release-conditional entry is written as a plain conditional append, so your
+own layer can do the same:
+
+```
+NOGPLV3_DROP_PACKAGES:append = " ${@bb.utils.contains('LAYERSERIES_CORENAMES', \
+    'scarthgap', 'myrecipe:myrecipe-tests', '', d)}"
+```
+
 Do not use `NOGPLV3:pn-<recipe> = "no"` to take a recipe out. `NOGPLV3` also
 gates `INCOMPATIBLE_LICENSE`, so a `pn-` override on it exempts the recipe from
 the licence policy as well — a GPLv3 recipe would then build and could reach the
@@ -263,7 +309,8 @@ unresolvable dependency in one pass. The root causes are the ones followed by a
 
 ## Limitations
 
-* Verified with `core-image-minimal` and `core-image-base` on `qemux86-64`.
+* Verified with `core-image-minimal` and `core-image-base` on `qemux86-64`:
+  built on kirkstone, dependency-resolved (`bitbake -k -n`) on scarthgap.
 * `core-image-full-cmdline` and `core-image-sato` install the GPLv3 command line
   tools (coreutils, sed, grep, gawk, findutils, tar, gzip, bash) directly. They
   cannot be fixed from a layer; the image definition has to change or busybox
@@ -272,14 +319,15 @@ unresolvable dependency in one pass. The root causes are the ones followed by a
   `packagegroup-core-buildessential`, `packagegroup-core-full-cmdline*` and
   `packagegroup-sdk-target` exist to install GPLv3 toolchains and are out of
   scope by definition.
-* Recipes whose package content is entirely bash — `alsa-utils-scripts`,
-  `dracut`, target `libtool` — have nothing to drop. They block `pulseaudio` via
-  `libsdl2`, and `plymouth` via `dracut`.
+* Recipes whose package content is entirely bash — `dracut`, target `libtool`,
+  and `alsa-utils-scripts` up to kirkstone — have nothing to drop. They block
+  `pulseaudio` via `libsdl2`, and `plymouth` via `dracut`.
 * Recipes with an unconditional `DEPENDS` on a GPLv3 recipe are not covered:
   `openipmi` on readline, `man-db` on groff and libpipeline, `quilt` on patch,
   `flex` on m4, `intltool` on gettext.
-* `apr` and `apr-util` are not covered: `RDEPENDS:apr-dev = "bash libtool"`, and
-  dropping a `-dev` package would take the headers with it.
+* `-dev` packages that `RDEPENDS` on a GPLv3 tool are not covered, because
+  dropping one would take the headers or the source with it: `apr-dev` and
+  `apr-util-dev` on bash and libtool, `etcd-dev` on bash.
 * The licence policy itself is not validated. Whether the SPDX identifiers cover
   what you need, and how dual-licensed recipes should be read, is a decision for
   the product.
