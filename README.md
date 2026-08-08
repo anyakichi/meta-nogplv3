@@ -48,7 +48,7 @@ this is without asking the distro.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `NOGPLV3` | `yes` | Master switch. `no` disables the layer entirely; the build then behaves like plain poky. |
-| `NOGPLV3_LICENSES` | GPL-3.0, LGPL-3.0, AGPL-3.0 (`-only` and `-or-later`) | The licences to exclude. |
+| `NOGPLV3_LICENSES` | `GPL-3.0* LGPL-3.0* AGPL-3.0*` | The licences to exclude. |
 | `INCOMPATIBLE_LICENSE` | `${NOGPLV3_LICENSES}`, **in image recipes only** | Set by `classes/nogplv3-image.bbclass`, which every image inherits through `IMAGE_CLASSES`. |
 
 The policy is set by the layer rather than left to `local.conf` because the two
@@ -56,6 +56,13 @@ belong together: everything here is written for a build with these licences
 excluded, and the reverse combination — the layer present but no policy — is the
 dangerous one. Every adjustment would go inert, the build would succeed, and the
 image would quietly ship GPLv3.
+
+`NOGPLV3_LICENSES` uses the three wildcards oe-core supports. They expand to
+`GPL-3.0-only`, `GPL-3.0-or-later` and the `-only`/`-or-later` pair of each of
+the other two — nothing else; the expansion is a fixed table in
+`expand_wildcard_licenses`, and any other wildcard is a `bb.fatal`. Spelling all
+six out means the same thing, and this is the setting the reference manual
+documents as the regularly tested one.
 
 To stop excluding licences, set `NOGPLV3 = "no"`, which turns off the policy and
 the adjustments together. `NOGPLV3:pn-<image> = "no"` does the same for one
