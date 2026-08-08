@@ -1,8 +1,9 @@
 # Removes the GPLv3 dependencies of recipes that are otherwise fine: a bundled
 # shell script, a test suite or a default-on PACKAGECONFIG option reaching for a
-# GNU tool that is GPLv3 in the releases this layer supports.  An unresolvable
-# dependency is fatal for the whole recipe, so this is what keeps the recipe --
-# and everything above it -- in the build.
+# GNU tool that is GPLv3.  The licence policy is applied to images
+# (classes/nogplv3-image.bbclass), and an image that installs such a recipe
+# installs the tool with it and stops the build, so this is what keeps the
+# recipe installable.
 #
 # Inherited globally from conf/layer.conf and driven by the tables there, which
 # are keyed by recipe name so that one table covers recipes from any layer.  A
@@ -33,9 +34,9 @@ NOGPLV3_TOOLS ?= "bash gawk coreutils sed grep findutils which make diffutils \
 
 # The tables are keyed by BPN, the recipe name with MLPREFIX and the
 # -native/-cross/-crosssdk suffixes stripped, so that a multilib variant
-# (lib32-lvm2) is covered by the same entry as the plain recipe.  The suffixed
-# variants are excluded separately, by the inherits_class guards below, because
-# oe-core does not license-check them either.
+# (lib32-hdparm) is covered by the same entry as the plain recipe.  The suffixed
+# variants are excluded separately, by the inherits_class guards below, since
+# nothing they build is installed into an image.
 def nogplv3_table_fields(d, var, field, arity):
     bpn = d.getVar('BPN')
     out = []
@@ -48,8 +49,8 @@ def nogplv3_table_fields(d, var, field, arity):
             out.append(parts[field])
     return out
 
-# Package names carry MLPREFIX, so a multilib variant drops lib32-lvm2-scripts
-# where the plain recipe drops lvm2-scripts.
+# Package names carry MLPREFIX, so a multilib variant drops lib32-wiper where
+# the plain recipe drops wiper.
 def nogplv3_dropped_packages(d):
     prefix = d.getVar('MLPREFIX') or ''
     return [prefix + pkg
@@ -165,7 +166,7 @@ python () {
     if d.getVar('NOGPLV3') != 'yes':
         return
 
-    # Only target recipes are license-checked and packaged from FILES.
+    # Nothing these build is installed into an image, so leave them alone.
     if bb.data.inherits_class('native', d) or bb.data.inherits_class('nativesdk', d):
         return
     if bb.data.inherits_class('cross', d) or bb.data.inherits_class('crosssdk', d):

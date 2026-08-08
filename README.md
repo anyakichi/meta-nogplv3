@@ -22,6 +22,12 @@ layer added to the wrong release is caught there rather than at the next parse.
 Position in `BBLAYERS` does not matter. Which bbappend wins is decided by
 `BBFILE_PRIORITY`, which this layer sets to 20, above the poky layers.
 
+Added to a build tree that has already built without it, `perl` needs
+`bitbake -c cleansstate perl` once. It builds in `${S}` with no
+`do_configure[cleandirs]`, so the `GDBM_File.so` from the earlier build survives
+the `PACKAGECONFIG` change and `do_package_qa` fails on its `libgdbm`
+dependency. Any recipe that builds in-tree can need the same.
+
 The layer works with or without meta-openembedded. Entries that apply to
 recipes outside oe-core are keyed by recipe name and are simply inactive when
 the layer providing that recipe is absent.
@@ -43,58 +49,82 @@ this is without asking the distro.
 | --- | --- | --- |
 | `NOGPLV3` | `yes` | Master switch. `no` disables the layer entirely; the build then behaves like plain poky. |
 | `NOGPLV3_LICENSES` | GPL-3.0, LGPL-3.0, AGPL-3.0 (`-only` and `-or-later`) | The licences to exclude. |
-| `INCOMPATIBLE_LICENSE` | `${NOGPLV3_LICENSES}` | Set by the layer. An explicit value in `local.conf` overrides it. |
+| `INCOMPATIBLE_LICENSE` | `${NOGPLV3_LICENSES}`, **in image recipes only** | Set by `classes/nogplv3-image.bbclass`, which every image inherits through `IMAGE_CLASSES`. |
 
-`INCOMPATIBLE_LICENSE` is set by the layer rather than left to `local.conf`
-because the two belong together: everything here is written for a build with
-these licences excluded, and the reverse combination — the layer present but the
-variable unset — is the dangerous one. Every adjustment would go inert, the
-build would succeed, and the image would quietly ship GPLv3.
+The policy is set by the layer rather than left to `local.conf` because the two
+belong together: everything here is written for a build with these licences
+excluded, and the reverse combination — the layer present but no policy — is the
+dangerous one. Every adjustment would go inert, the build would succeed, and the
+image would quietly ship GPLv3.
 
-To stop excluding licences, set `NOGPLV3 = "no"`, not
-`INCOMPATIBLE_LICENSE = ""`. The latter leaves the rest of the layer active.
+To stop excluding licences, set `NOGPLV3 = "no"`, which turns off the policy and
+the adjustments together. `NOGPLV3:pn-<image> = "no"` does the same for one
+image.
+
+## Where the policy applies
+
+`INCOMPATIBLE_LICENSE` is set in image recipes, not globally. This is what the
+[reference manual][ref] recommends, and it is the difference between a feasible
+build and an unbuildable one:
+
+> When the variable is set globally, recipes that provide no alternatives to
+> listed incompatible licenses are not built. […] Most of the time this does not
+> allow a feasible build (because it becomes impossible to satisfy build time
+> dependencies), so the recommended way to implement license restrictions is to
+> set the variable in specific image recipes where the restrictions must apply.
+
+[ref]: https://docs.yoctoproject.org/dev/ref-manual/variables.html#term-INCOMPATIBLE_LICENSE
+
+Set globally, `base.bbclass` `SkipRecipe`s any recipe whose packages are all
+incompatible, and every recipe that `DEPENDS` or `RDEPENDS` on it goes with it,
+recursively. The dependency does not have to be a real one: `openipmi` wants
+nothing from readline but its header, `flex` wants m4 at build time only, and
+both are dropped anyway. Nothing distinguishes them from a genuine runtime
+dependency at that level.
+
+Scoped to the image, no recipe is license-checked at parse time and nothing is
+skipped. The check that matters still runs: `license_image.bbclass` reads
+`INCOMPATIBLE_LICENSE` while the rootfs manifest is written and calls
+`bb.fatal` on any package in the image whose licence is excluded.
+
+```
+ERROR: Package bash cannot be installed into the image because it has
+incompatible license(s): GPL-3.0-or-later
+```
 
 ## The problem this layer solves
 
-`INCOMPATIBLE_LICENSE` is enforced by `base.bbclass` at parse time, per recipe.
-A recipe whose packages are all incompatible is `SkipRecipe`d, so it is never
-built — and every recipe that `DEPENDS` or `RDEPENDS` on it is dropped with it,
-recursively.
+That check is a check, not a filter. A GPLv3 package that reaches the image
+stops the build; it is not quietly dropped from it. So the licence policy alone
+still does not give you a working image, and the rest of this layer exists to
+keep those packages out of the rootfs.
 
-Because the unit is the recipe, a single dependency of a package that no image
-ever installs takes down everything above it. In `core-image-minimal`:
+The shape is always the same, and in `core-image-base` it is:
 
 ```
-core-image-minimal
-  -> packagegroup-core-boot
-    -> update-alternatives-opkg      (from the opkg-utils recipe)
-      -> bash                        (GPL-3.0-or-later, installed by nothing)
+core-image-base
+  -> packagegroup-base-extended
+    -> packagegroup-base
+      -> packagegroup-base-vfat       (COMBINED_FEATURES has "vfat")
+        -> dosfstools                 (GPL-3.0-only, recommended)
 ```
 
-The same shape accounts for most of the breakage across oe-core and
-meta-openembedded. The recipe's own licence is fine; a bundled shell script, a
-test suite or a default-on `PACKAGECONFIG` option reaches for a GNU tool that is
-GPLv3.
+The recipe's own licence is fine; a bundled shell script, a test suite or a
+default-on `PACKAGECONFIG` option pulls in a GNU tool that is GPLv3, and
+installing the recipe installs the tool with it.
 
-Only target recipes are affected. `base.bbclass` exempts `-native`,
-`-cross-*`, `-crosssdk-*` and `nativesdk-*`, so host tools keep their `make`,
-`readline` and `gdbm`. This layer follows the same rule.
+Only what reaches an image matters. `-native`, `-cross-*`, `-crosssdk-*` and
+`nativesdk-*` recipes are never installed into one, so host tools keep their
+`make`, `readline` and `gdbm`. This layer's adjustments follow the same rule.
+
+`ptest` stays in `DISTRO_FEATURES`. The `<recipe>-ptest` packages depend on the
+GNU tools their suites are written against, but no image installs them unless
+you ask for `ptest-pkgs`, and asking for that is asking for those tools.
 
 ## What the layer does
 
 Everything below is conditional on `NOGPLV3` and applies to the target build
 only.
-
-### ptest is removed from `DISTRO_FEATURES`
-
-poky puts `ptest` in `POKY_DEFAULT_DISTRO_FEATURES`, so every recipe with a test
-suite packages a `<recipe>-ptest`. Dozens of those in oe-core `RDEPEND` on
-the GNU tools their suites are written against — `make`, `bash`, `coreutils`,
-`sed`, `grep`, `gawk`, `findutils` — and take zlib, util-linux, openssl, expat,
-libxml2 and e2fsprogs down with them.
-
-Those suites could not run on a target without those tools anyway, so the
-distro feature is dropped rather than the individual dependencies patched.
 
 ### Auxiliary packages are dropped
 
@@ -112,6 +142,12 @@ Since the package is not emitted, the recipe's other packages give up their
 dependencies on it too — `lmsensors` recommends `lmsensors-fancontrol`,
 `alsa-utils` requires `alsa-utils-scripts`. Left in place those would be
 requests for a package that does not exist, and `do_rootfs` would fail on them.
+
+Those two are also why the table is not limited to helpers that some image
+happens to install: several are dragged in by the recipe's own main package, so
+the recipe cannot be installed at all until the helper is gone. The rest are
+listed for consistency — they call a tool the image does not have, so they would
+not work there either.
 
 The file list comes from the recipe's own `FILES`, so an upstream change that
 renames or moves the files is followed automatically.
@@ -136,7 +172,7 @@ All four tables are keyed by `BPN` — the recipe name with `MLPREFIX` and the
   the names removed from `RDEPENDS` are prefixed too — `lib32-opkg-utils`
   depends on `lib32-bash`, not on `bash`.
 * **Suffixed variants are not.** `-native`, `-cross*` and `nativesdk-` return
-  early, matching oe-core's own licence check, so host tools keep their
+  early. Nothing they build is installed into an image, so host tools keep their
   `readline` and `gdbm`.
 
 An entry naming a package the recipe does not have produces a warning at parse
@@ -183,9 +219,11 @@ without a release-conditional entry.
 
 ### `PACKAGECONFIG` options are dropped or swapped
 
-A default-on `PACKAGECONFIG` option whose build-time `DEPENDS` is a GPLv3 recipe
-makes the recipe unbuildable outright. `NOGPLV3_DROP_PACKAGECONFIG` lists
-`<recipe>:<option>` pairs to remove.
+A default-on `PACKAGECONFIG` option whose `DEPENDS` is a GPLv3 recipe does not
+stay a build-time dependency: what links against `libreadline` gets a runtime
+dependency on readline through the shlib scanner, so installing the recipe
+installs readline. There is no file to drop — the feature has to be compiled
+out. `NOGPLV3_DROP_PACKAGECONFIG` lists `<recipe>:<option>` pairs to remove.
 
 Where the recipe can build the same feature against something that is not GPLv3,
 `NOGPLV3_SWAP_PACKAGECONFIG` lists `<recipe>:<option>:<replacement>` instead, so
@@ -216,16 +254,15 @@ completion or key binding would not.
 | --- | --- |
 | `recipes-core/busybox` | Enable `CONFIG_MKDOSFS` and `CONFIG_MKFS_VFAT` so FAT filesystems can still be created without dosfstools |
 | `recipes-core/packagegroups` | Drop `dosfstools` from `RRECOMMENDS:packagegroup-base-vfat` |
-| `recipes-devtools/python` | Drop `gdbm`, swap `readline` for `editline`, drop the `bash` dependency of `python3-tests` |
-| `recipes-support/bash-completion` | Drop the `bash` dependency; `bash-completion.bbclass` gives every recipe that inherits it a build-time `DEPENDS` on this recipe, util-linux included |
+| `recipes-devtools/python` | Drop `gdbm`, swap `readline` for `editline` — `readline.so` is in `python3-core`, so this is what keeps python3 installable |
+| `recipes-support/bash-completion` | Drop the `bash` dependency; `bash-completion.bbclass` gives every recipe that inherits it a `${PN}-bash-completion` package with `RDEPENDS` on this one, so installing any of those would install bash |
 
 ## What is lost
 
-The features given up to keep the recipes building.
+The features given up to keep the recipes installable.
 
 | Area | Effect |
 | --- | --- |
-| ptest | No package test suites |
 | FAT | `mkfs.vfat` and `mkdosfs` come from busybox; **`fsck.vfat` has no replacement** — busybox has no FAT checker, and its generic `fsck` wrapper needs an `fsck.vfat` to exec |
 | Bluetooth | No `bluetoothctl`; the daemon, profiles and D-Bus API are unaffected |
 | Networking | No `connmanctl`, no `iwctl`; `nmcli` is kept via libedit |
@@ -273,9 +310,9 @@ NOGPLV3_DROP_PACKAGES:remove     = "e2fsprogs:e2fsprogs-e2scrub"
 
 `:remove` matches the whole entry, so it has to be written exactly as it appears
 in `conf/layer.conf`. Removing every entry for a recipe leaves that recipe
-untouched by the layer, and it goes back to failing if something it ships needs
-a GPLv3 tool — that is the point: it hands the recipe back to you to handle in
-your own layer.
+untouched by the layer: it still builds, and an image that installs it fails at
+`do_rootfs` on whatever GPLv3 package it brings along — that is the point, it
+hands the recipe back to you to handle in your own layer.
 
 Four recipes have more than one entry and need one `:remove` each:
 `lmsensors`, `ostree`, `plymouth`, `scsirastools`. No recipe currently appears
@@ -289,10 +326,11 @@ NOGPLV3_DROP_PACKAGES:append = " ${@bb.utils.contains('LAYERSERIES_CORENAMES', \
     'scarthgap', 'myrecipe:myrecipe-tests', '', d)}"
 ```
 
-Do not use `NOGPLV3:pn-<recipe> = "no"` to take a recipe out. `NOGPLV3` also
-gates `INCOMPATIBLE_LICENSE`, so a `pn-` override on it exempts the recipe from
-the licence policy as well — a GPLv3 recipe would then build and could reach the
-image.
+`NOGPLV3:pn-<recipe> = "no"` takes a recipe out of the adjustments too, and on
+an ordinary recipe that is all it does — `NOGPLV3` gates the licence policy only
+where the policy is set, which is the image recipes. On an image,
+`NOGPLV3:pn-<image> = "no"` therefore lifts the licence check for that image
+as well.
 
 ## Verifying
 
@@ -305,9 +343,14 @@ $ grep -E "^LICENSE:" tmp/deploy/licenses/<image>-<machine>-*/license.manifest |
 `do_rootfs` fails on any incompatible package that reaches the image, so a
 successful build is itself the check for image contents.
 
-To find what a configuration change breaks, `bitbake -k -n world` reports every
-unresolvable dependency in one pass. The root causes are the ones followed by a
-`was skipped: it has incompatible license(s)` line; the rest is cascade.
+The failure names the package but not the path it came in on. The package
+manager's own resolution is in the image's `log.do_rootfs`, under
+`tmp/work/<machine>/<image>/`, and `oe-pkgdata-util` answers the rest:
+
+```
+$ oe-pkgdata-util lookup-recipe bash        # which recipe produces a package
+$ oe-pkgdata-util read-value RDEPENDS bash  # what it drags in
+```
 
 ## Limitations
 
@@ -324,14 +367,12 @@ unresolvable dependency in one pass. The root causes are the ones followed by a
   `packagegroup-sdk-target` exist to install GPLv3 toolchains and are out of
   scope by definition.
 * Recipes whose package content is entirely bash — `dracut`, target `libtool`,
-  and `alsa-utils-scripts` up to kirkstone — have nothing to drop. They block
-  `pulseaudio` via `libsdl2`, and `plymouth` via `dracut`.
-* Recipes with an unconditional `DEPENDS` on a GPLv3 recipe are not covered:
-  `openipmi` on readline, `man-db` on groff and libpipeline, `quilt` on patch,
-  `flex` on m4, `intltool` on gettext.
+  and `alsa-utils-scripts` up to kirkstone — have nothing to drop. They build,
+  but an image cannot install them.
 * `-dev` packages that `RDEPENDS` on a GPLv3 tool are not covered, because
   dropping one would take the headers or the source with it: `apr-dev` and
-  `apr-util-dev` on bash and libtool, `etcd-dev` on bash.
+  `apr-util-dev` on bash and libtool, `etcd-dev` on bash. An image with
+  `dev-pkgs` in `IMAGE_FEATURES` will hit them.
 * The licence policy itself is not validated. Whether the SPDX identifiers cover
   what you need, and how dual-licensed recipes should be read, is a decision for
   the product.
