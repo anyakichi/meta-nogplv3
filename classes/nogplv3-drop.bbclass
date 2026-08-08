@@ -87,6 +87,23 @@ def nogplv3_tools(d):
         return tools
     return [prefix + tool for tool in tools] + tools
 
+# A directory left empty by a deletion is not claimed by any package and fails
+# do_package's installed-vs-shipped test, so it goes too.  Bounded at ${D}, and
+# tolerant of a parent an earlier pass already took: two entries for the same
+# recipe can name nested paths, and pcp does.
+def nogplv3_prune_empty_parents(dest, path):
+    import os
+
+    parent = os.path.dirname(path)
+    while parent.startswith(dest + os.sep):
+        try:
+            if os.listdir(parent):
+                break
+            os.rmdir(parent)
+        except OSError:
+            break
+        parent = os.path.dirname(parent)
+
 def nogplv3_drop_package_files(d, pkg):
     import glob
     import os
@@ -100,17 +117,15 @@ def nogplv3_drop_package_files(d, pkg):
             bb.fatal("nogplv3: FILES:%s is %r -- refusing to drop a catch-all "
                      "package, remove it from NOGPLV3_DROP_PACKAGES" % (pkg, pattern))
         for path in glob.glob(dest + pattern):
+            # An earlier pattern may already have taken it with its directory.
+            if not os.path.lexists(path):
+                continue
             if os.path.isdir(path) and not os.path.islink(path):
                 shutil.rmtree(path)
             else:
                 os.remove(path)
 
-            # Prune directories left empty, otherwise do_package's
-            # installed-vs-shipped test complains about them.  Stops at ${D}.
-            parent = os.path.dirname(path)
-            while parent.startswith(dest + os.sep) and not os.listdir(parent):
-                os.rmdir(parent)
-                parent = os.path.dirname(parent)
+            nogplv3_prune_empty_parents(dest, path)
 
 # Recipes whose main package mixes real binaries with bundled bash scripts, so
 # that dropping a whole package is not an option.  The scripts are found by
@@ -134,6 +149,7 @@ def nogplv3_drop_bash_scripts(d):
                 continue
             if shebang.match(first):
                 os.remove(path)
+                nogplv3_prune_empty_parents(dest, path)
 
 def nogplv3_dropped_packageconfig(d):
     return nogplv3_table_fields(d, 'NOGPLV3_DROP_PACKAGECONFIG', 1, 2)

@@ -414,9 +414,16 @@ $ oe-pkgdata-util read-value RDEPENDS bash  # what it drags in
 * Verified by building `core-image-minimal` and `core-image-base` on
   `qemux86-64`, on kirkstone, scarthgap and wrynose. Multilib is verified by
   `lib32-opkg-utils` on kirkstone, not by a whole multilib image.
-* meta-openembedded is covered on kirkstone and scarthgap. The wrynose tree it
-  was tested in has oe-core only, so the meta-oe entries are unexercised there;
-  they are inert when the recipe is absent.
+* meta-openembedded is covered on all three releases. On wrynose the entries
+  were exercised by building the recipes they name — `alsa-utils`, `lvm2`,
+  `wireguard-tools`, `hdparm`, `lmsensors`, `sdparm`, `iptables`, `pcp`,
+  `netdata`, `man-pages` — rather than by an image that installs them.
+* Recipes whose *main* package requires a GPLv3 tool are not covered: there is
+  no helper to drop, and taking the tool out of a package that genuinely uses it
+  would be a lie. `netdata`, `firewalld`, `snapper`, `bcc`, `openvpn` and
+  `xfsprogs` all require bash outright. They build; an image cannot install
+  them. `NOGPLV3_DROP_BASH_SCRIPTS` is how to take one on, once you have read
+  what its scripts do.
 * `core-image-full-cmdline` and `core-image-sato` install the GPLv3 command line
   tools (coreutils, sed, grep, gawk, findutils, tar, gzip, bash) directly. They
   cannot be fixed from a layer; the image definition has to change or busybox
