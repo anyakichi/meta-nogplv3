@@ -1,0 +1,190 @@
+# Removes the GPLv3 dependencies of recipes that are otherwise fine: a bundled
+# shell script, a test suite or a default-on PACKAGECONFIG option reaching for a
+# GNU tool that is GPLv3 in kirkstone.  An unresolvable dependency is fatal for
+# the whole recipe, so this is what keeps the recipe -- and everything above it
+# -- in the build.
+#
+# Inherited globally from conf/layer.conf and driven by the tables there, which
+# are keyed by recipe name so that one table covers recipes from any layer.  A
+# per-recipe .bbappend cannot: an unmatched .bbappend is a hard error, so
+# bbappends are limited to layers guaranteed to be present.
+#
+# For each "<recipe>:<package>" entry of NOGPLV3_DROP_PACKAGES:
+#
+#   * the GPLv3 tools are taken out of RDEPENDS:<package>, and
+#   * the files FILES:<package> claims are deleted at the end of do_install.
+#
+# Both are needed.  Removing the RDEPENDS alone leaves do_package_qa's
+# file-rdeps test to re-derive the same dependency from the shebang of the
+# installed script and fail the build again.  Taking the files from the recipe's
+# own FILES rather than from a list copied out of it means an upstream update
+# that renames or moves them is followed automatically.
+#
+# Emptied of its files, the package is no longer emitted.
+
+# The GPLv3 tools a bundled script typically reaches for.  Only used to filter
+# RDEPENDS -- the files go by FILES, so this list does not have to be complete.
+NOGPLV3_TOOLS ?= "bash gawk coreutils sed grep findutils which make diffutils \
+                  tar gzip cpio bc patch m4 time rsync mtools dosfstools gnupg \
+                  parted wget screen msmtp mc texinfo groff gdb binutils \
+                  readline gdbm"
+
+# The tables are keyed by BPN, the recipe name with MLPREFIX and the
+# -native/-cross/-crosssdk suffixes stripped, so that a multilib variant
+# (lib32-lvm2) is covered by the same entry as the plain recipe.  The suffixed
+# variants are excluded separately, by the inherits_class guards below, because
+# oe-core does not license-check them either.
+def nogplv3_table_fields(d, var, field, arity):
+    bpn = d.getVar('BPN')
+    out = []
+    for entry in (d.getVar(var) or '').split():
+        parts = entry.split(':')
+        if len(parts) != arity:
+            bb.fatal("nogplv3: %s: malformed entry %r, expected %d "
+                     "colon-separated fields" % (var, entry, arity))
+        if parts[0] == bpn:
+            out.append(parts[field])
+    return out
+
+# Package names carry MLPREFIX, so a multilib variant drops lib32-lvm2-scripts
+# where the plain recipe drops lvm2-scripts.
+def nogplv3_dropped_packages(d):
+    prefix = d.getVar('MLPREFIX') or ''
+    return [prefix + pkg
+            for pkg in nogplv3_table_fields(d, 'NOGPLV3_DROP_PACKAGES', 1, 2)]
+
+def nogplv3_drops_bash_scripts(d):
+    return d.getVar('BPN') in (d.getVar('NOGPLV3_DROP_BASH_SCRIPTS') or '').split()
+
+def nogplv3_drop_package_files(d, pkg):
+    import glob
+    import os
+    import shutil
+
+    dest = d.getVar('D')
+    for pattern in (d.getVar('FILES:%s' % pkg) or '').split():
+        # A catch-all package (mariadb-leftovers is FILES = "/") would take the
+        # whole image directory with it.  Fail loudly instead.
+        if pattern.strip() in ('/', ''):
+            bb.fatal("nogplv3: FILES:%s is %r -- refusing to drop a catch-all "
+                     "package, remove it from NOGPLV3_DROP_PACKAGES" % (pkg, pattern))
+        for path in glob.glob(dest + pattern):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+
+            # Prune directories left empty, otherwise do_package's
+            # installed-vs-shipped test complains about them.  Stops at ${D}.
+            parent = os.path.dirname(path)
+            while parent.startswith(dest + os.sep) and not os.listdir(parent):
+                os.rmdir(parent)
+                parent = os.path.dirname(parent)
+
+# Recipes whose main package mixes real binaries with bundled bash scripts, so
+# that dropping a whole package is not an option.  The scripts are found by
+# their shebang rather than by a hardcoded list of paths, so a poky or meta-oe
+# update that adds or renames one is followed automatically.
+def nogplv3_drop_bash_scripts(d):
+    import os
+    import re
+
+    shebang = re.compile(rb'^#!\s*(/usr)?/bin/(env\s+)?bash\b')
+    dest = d.getVar('D')
+    for dirpath, _, files in os.walk(dest):
+        for fn in files:
+            path = os.path.join(dirpath, fn)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, 'rb') as fh:
+                    first = fh.readline()
+            except OSError:
+                continue
+            if shebang.match(first):
+                os.remove(path)
+
+def nogplv3_dropped_packageconfig(d):
+    return nogplv3_table_fields(d, 'NOGPLV3_DROP_PACKAGECONFIG', 1, 2)
+
+# "<recipe>:<option>:<replacement>" -- where upstream offers a non-GPLv3 backend
+# the option is swapped rather than dropped, so the feature survives.
+def nogplv3_swapped_packageconfig(d, field):
+    return nogplv3_table_fields(d, 'NOGPLV3_SWAP_PACKAGECONFIG', field, 3)
+
+def nogplv3_packageconfig_active(d):
+    if d.getVar('NOGPLV3') != 'yes':
+        return False
+    for c in ('native', 'nativesdk', 'cross', 'crosssdk'):
+        if bb.data.inherits_class(c, d):
+            return False
+    return True
+
+def nogplv3_packageconfig_removals(d):
+    if not nogplv3_packageconfig_active(d):
+        return ''
+    return ' '.join(nogplv3_dropped_packageconfig(d) +
+                    nogplv3_swapped_packageconfig(d, 1))
+
+def nogplv3_packageconfig_additions(d):
+    if not nogplv3_packageconfig_active(d):
+        return ''
+    return ' '.join(nogplv3_swapped_packageconfig(d, 2))
+
+# PACKAGECONFIG is edited through variable operations rather than from the
+# anonymous python function below: base.bbclass expands PACKAGECONFIG into
+# DEPENDS and PACKAGECONFIG_CONFARGS in its own anonymous function, which runs
+# first, so by then DEPENDS is already set.  ":remove" and ":append" are applied
+# lazily at expansion and so are in effect when base.bbclass reads the variable.
+#
+# Appends are applied before removes at expansion, so a swap is one operation.
+PACKAGECONFIG:append = " ${@nogplv3_packageconfig_additions(d)}"
+PACKAGECONFIG:remove = "${@nogplv3_packageconfig_removals(d)}"
+
+python nogplv3_do_drop() {
+    for pkg in nogplv3_dropped_packages(d):
+        nogplv3_drop_package_files(d, pkg)
+
+    if nogplv3_drops_bash_scripts(d):
+        nogplv3_drop_bash_scripts(d)
+}
+
+python () {
+    if d.getVar('NOGPLV3') != 'yes':
+        return
+
+    # Only target recipes are license-checked and packaged from FILES.
+    if bb.data.inherits_class('native', d) or bb.data.inherits_class('nativesdk', d):
+        return
+    if bb.data.inherits_class('cross', d) or bb.data.inherits_class('crosssdk', d):
+        return
+
+    tools = d.getVar('NOGPLV3_TOOLS')
+    dropped = nogplv3_dropped_packages(d)
+
+    # An entry whose package upstream has renamed or removed would delete
+    # nothing and the dependency it exists to remove would come back, so say so
+    # rather than leave it to be rediscovered as an unresolvable dependency.
+    for pkg in dropped:
+        if not (d.getVar('FILES:%s' % pkg) or '').strip():
+            bb.warn("nogplv3: %s: FILES:%s is empty, so the "
+                    "NOGPLV3_DROP_PACKAGES entry for it has no effect -- the "
+                    "package was probably renamed upstream"
+                    % (d.getVar('PN'), pkg))
+
+    pkgs = list(dropped)
+
+    # For a recipe in NOGPLV3_DROP_BASH_SCRIPTS the scripts can be in any of its
+    # packages, so every package loses the tools -- consistent, since the files
+    # that needed them are gone.
+    if nogplv3_drops_bash_scripts(d):
+        pkgs += (d.getVar('PACKAGES') or '').split()
+
+    if not pkgs:
+        return
+
+    for pkg in pkgs:
+        d.setVar('RDEPENDS:%s:remove' % pkg, tools)
+
+    d.appendVarFlag('do_install', 'postfuncs', ' nogplv3_do_drop')
+}
