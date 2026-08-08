@@ -130,9 +130,11 @@ All four tables are keyed by `BPN` — the recipe name with `MLPREFIX` and the
   means an entry applies to any recipe of that name, including one a BSP layer
   substitutes for the oe-core version. Check that such a recipe splits its
   packages the same way before relying on it.
-* **Multilib variants are covered.** `lib32-lvm2` matches the `lvm2` entry, and
-  the package name gets `MLPREFIX` back, so `lib32-lvm2-scripts` is what is
-  dropped.
+* **Multilib variants are covered.** `lib32-hdparm` matches the `hdparm` entry,
+  and the package name gets `MLPREFIX` back, so `lib32-wiper` is what is
+  dropped. `multilib.bbclass` rewrites runtime dependencies the same way, so
+  the names removed from `RDEPENDS` are prefixed too — `lib32-opkg-utils`
+  depends on `lib32-bash`, not on `bash`.
 * **Suffixed variants are not.** `-native`, `-cross*` and `nativesdk-` return
   early, matching oe-core's own licence check, so host tools keep their
   `readline` and `gdbm`.
@@ -311,6 +313,8 @@ unresolvable dependency in one pass. The root causes are the ones followed by a
 
 * Verified with `core-image-minimal` and `core-image-base` on `qemux86-64`:
   built on kirkstone, dependency-resolved (`bitbake -k -n`) on scarthgap.
+  Multilib is verified by `lib32-opkg-utils` on kirkstone, not by a whole
+  multilib image.
 * `core-image-full-cmdline` and `core-image-sato` install the GPLv3 command line
   tools (coreutils, sed, grep, gawk, findutils, tar, gzip, bash) directly. They
   cannot be fixed from a layer; the image definition has to change or busybox

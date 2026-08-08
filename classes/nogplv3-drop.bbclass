@@ -58,6 +58,16 @@ def nogplv3_dropped_packages(d):
 def nogplv3_drops_bash_scripts(d):
     return d.getVar('BPN') in (d.getVar('NOGPLV3_DROP_BASH_SCRIPTS') or '').split()
 
+# multilib.bbclass rewrites a recipe's runtime dependencies with MLPREFIX, so
+# lib32-opkg-utils depends on lib32-bash, not on bash.  The bare names are kept
+# as well for the dependencies the class extender leaves alone.
+def nogplv3_tools(d):
+    prefix = d.getVar('MLPREFIX') or ''
+    tools = (d.getVar('NOGPLV3_TOOLS') or '').split()
+    if not prefix:
+        return tools
+    return [prefix + tool for tool in tools] + tools
+
 def nogplv3_drop_package_files(d, pkg):
     import glob
     import os
@@ -161,7 +171,7 @@ python () {
     if bb.data.inherits_class('cross', d) or bb.data.inherits_class('crosssdk', d):
         return
 
-    tools = d.getVar('NOGPLV3_TOOLS')
+    tools = nogplv3_tools(d)
     dropped = nogplv3_dropped_packages(d)
     bash_scripts = nogplv3_drops_bash_scripts(d)
 
@@ -182,14 +192,14 @@ python () {
     removals = {}
 
     for pkg in dropped:
-        removals.setdefault(pkg, set()).update(tools.split())
+        removals.setdefault(pkg, set()).update(tools)
 
     # For a recipe in NOGPLV3_DROP_BASH_SCRIPTS the scripts can be in any of its
     # packages, so every package loses the tools -- consistent, since the files
     # that needed them are gone.
     if bash_scripts:
         for pkg in packages:
-            removals.setdefault(pkg, set()).update(tools.split())
+            removals.setdefault(pkg, set()).update(tools)
 
     # A dropped package ships nothing and so is not emitted at all.  Anything
     # else in the recipe that depends on it -- lmsensors on lmsensors-fancontrol,
